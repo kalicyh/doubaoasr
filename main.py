@@ -9,13 +9,15 @@ import os
 from dotenv import load_dotenv
 import subprocess
 from typing import Optional, List, Dict, Any, Tuple, AsyncGenerator
+import threading
+import wx
 
 # 配置日志
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('run.log'),
+        logging.FileHandler('run.log', encoding='utf-8'),
         logging.StreamHandler()
     ]
 )
@@ -480,31 +482,136 @@ class AsrWsClient:
             if self.conn:
                 await self.conn.close()
 
-async def main():
-    import argparse
-    
-    parser = argparse.ArgumentParser(description="ASR WebSocket Client")
-    parser.add_argument("--file", type=str, required=True, help="Audio file path")
+# -------------------- wxPython UI --------------------
+class WxLogHandler(logging.Handler):
+    def __init__(self, append_func):
+        super().__init__()
+        self.append = append_func
 
-    #wss://openspeech.bytedance.com/api/v3/sauc/bigmodel
-    #wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
-    #wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream
-    parser.add_argument("--url", type=str, default="wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream", 
-                       help="WebSocket URL")
-    parser.add_argument("--seg-duration", type=int, default=200, 
-                       help="Audio duration(ms) per packet, default:200")
-    
-    args = parser.parse_args()
-    
-    async with AsrWsClient(args.url, args.seg_duration) as client:  # 使用async with
+    def emit(self, record):
         try:
-            async for response in client.execute(args.file):
-                logger.info(f"Received response: {json.dumps(response.to_dict(), indent=2, ensure_ascii=False)}")
-        except Exception as e:
-            logger.error(f"ASR processing failed: {e}")
+            msg = self.format(record)
+            self.append(msg)
+        except Exception:
+            pass
+
+
+class MainFrame(wx.Frame):
+    def __init__(self):
+        super().__init__(None, title="Doubao ASR", size=(820, 600))
+        panel = wx.Panel(self)
+
+        # Controls
+        url_choices = [
+            "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel",
+            "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream",
+        ]
+        default_url = url_choices[-1]
+        self.cbo_url = wx.ComboBox(panel, value=default_url, choices=url_choices, style=wx.CB_DROPDOWN)
+        self.cbo_url.SetMinSize((600, -1))
+        self.spin_seg = wx.SpinCtrl(panel, min=20, max=2000, initial=200)
+        self.txt_file = wx.TextCtrl(panel, style=wx.TE_READONLY)
+        self.btn_browse = wx.Button(panel, label="选择文件…")
+        self.btn_start = wx.Button(panel, label="开始识别")
+        self.btn_start.Enable(bool(APP_KEY and ACCESS_KEY))
+        self.txt_output = wx.TextCtrl(panel, style=wx.TE_MULTILINE | wx.TE_READONLY)
+
+        # Layout with horizontal rows for better sizing behavior
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        row1 = wx.BoxSizer(wx.HORIZONTAL)
+        row1.Add(wx.StaticText(panel, label="服务地址"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        row1.Add(self.cbo_url, 1, wx.EXPAND)
+
+        row2 = wx.BoxSizer(wx.HORIZONTAL)
+        row2.Add(wx.StaticText(panel, label="分段时长(ms)"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        row2.Add(self.spin_seg, 0)
+
+        row3 = wx.BoxSizer(wx.HORIZONTAL)
+        row3.Add(wx.StaticText(panel, label="音频文件"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        row3.Add(self.txt_file, 1, wx.EXPAND | wx.RIGHT, 8)
+        row3.Add(self.btn_browse, 0)
+
+        sizer.Add(row1, 0, wx.ALL | wx.EXPAND, 12)
+        sizer.Add(row2, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 12)
+        sizer.Add(row3, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 12)
+        sizer.Add(self.btn_start, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        sizer.Add(wx.StaticText(panel, label="输出"), 0, wx.LEFT | wx.RIGHT, 12)
+        sizer.Add(self.txt_output, 1, wx.ALL | wx.EXPAND, 12)
+        panel.SetSizer(sizer)
+
+        # Logging to UI
+        ui_handler = WxLogHandler(lambda m: wx.CallAfter(self.append_output, m))
+        ui_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+        logging.getLogger().addHandler(ui_handler)
+
+        # Events
+        self.btn_browse.Bind(wx.EVT_BUTTON, self.on_browse)
+        self.btn_start.Bind(wx.EVT_BUTTON, self.on_start)
+
+        # Key tips
+        if not (APP_KEY and ACCESS_KEY):
+            self.append_output("未检测到 APP_KEY/ACCESS_KEY，请在项目根目录创建 .env 或设置系统环境变量。")
+
+    def append_output(self, text: str):
+        self.txt_output.AppendText(text + "\n")
+
+    def on_browse(self, event):
+        with wx.FileDialog(self, "选择音频文件", wildcard="音频文件 (*.wav;*.mp3;*.m4a;*.flac)|*.wav;*.mp3;*.m4a;*.flac|所有文件 (*.*)|*.*",
+                           style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dlg:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.txt_file.SetValue(dlg.GetPath())
+
+    def on_start(self, event):
+        file_path = self.txt_file.GetValue().strip()
+        url = self.cbo_url.GetValue().strip()
+        seg = int(self.spin_seg.GetValue())
+
+        if not APP_KEY or not ACCESS_KEY:
+            wx.MessageBox(
+                "请先配置 APP_KEY 和 ACCESS_KEY（.env 或系统环境变量）",
+                "缺少凭据",
+                wx.OK | wx.ICON_WARNING,
+            )
+            return
+
+        if not file_path:
+            wx.MessageBox("请选择音频文件", "提示", wx.OK | wx.ICON_INFORMATION)
+            return
+
+        if not os.path.exists(file_path):
+            wx.MessageBox("文件不存在", "错误", wx.OK | wx.ICON_ERROR)
+            return
+
+        self.btn_start.Enable(False)
+        self.append_output(f"开始处理: {file_path}")
+
+        def worker():
+            try:
+                asyncio.run(self.run_asr(url, seg, file_path))
+            except Exception as e:
+                wx.CallAfter(self.append_output, f"运行失败: {e}")
+            finally:
+                wx.CallAfter(self.btn_start.Enable, True)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    async def run_asr(self, url: str, seg: int, file_path: str):
+        async with AsrWsClient(url, seg) as client:
+            try:
+                async for response in client.execute(file_path):
+                    wx.CallAfter(self.append_output, json.dumps(response.to_dict(), ensure_ascii=False))
+            except Exception as e:
+                wx.CallAfter(self.append_output, f"ASR 处理失败: {e}")
+
+
+def main():
+    app = wx.App(False)
+    frame = MainFrame()
+    frame.Show()
+    app.MainLoop()
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
-
-    # 用法：
-    # python3 sauc_websocket_demo.py --file /Users/bytedance/code/python/eng_ddc_itn.wav
+    main()
