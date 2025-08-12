@@ -2,6 +2,9 @@
 
 一个使用 wxPython 的简易 ASR 客户端，支持选择音频文件、实时输出识别结果，并通过 .env 管理密钥。
 
+<img width="806" height="593" alt="image" src="https://github.com/user-attachments/assets/ed246fa0-54a8-469a-a329-2efb71dc76b0" />
+
+
 [大模型流式语音识别API](https://www.volcengine.com/docs/6561/1354869)
 
 ---
