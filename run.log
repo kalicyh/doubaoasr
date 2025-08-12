@@ -1,0 +1,15 @@
+2025-08-12 02:00:50,347 - INFO - Connected to wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream
+2025-08-12 02:00:50,348 - INFO - Sent full client request with seq: 1
+2025-08-12 02:00:50,405 - INFO - Received response: {'code': 0, 'event': 0, 'is_last_package': False, 'payload_sequence': 1, 'payload_size': 110, 'payload_msg': {'audio_info': {'duration': 0}, 'result': {'additions': {'log_id': '202508120200502362668198F1DF1BFA01'}, 'text': ''}}}
+2025-08-12 02:00:50,406 - INFO - Sent audio segment with seq: 2 (last: False)
+2025-08-12 02:00:50,620 - INFO - Sent audio segment with seq: 3 (last: False)
+2025-08-12 02:00:50,824 - INFO - Sent audio segment with seq: 4 (last: False)
+2025-08-12 02:00:51,027 - INFO - Sent audio segment with seq: 5 (last: False)
+2025-08-12 02:00:51,228 - INFO - Sent audio segment with seq: 6 (last: False)
+2025-08-12 02:00:51,433 - INFO - Sent audio segment with seq: 7 (last: False)
+2025-08-12 02:00:51,649 - INFO - Sent audio segment with seq: 8 (last: False)
+2025-08-12 02:00:51,851 - INFO - Sent audio segment with seq: 9 (last: False)
+2025-08-12 02:00:52,054 - INFO - Sent audio segment with seq: 10 (last: False)
+2025-08-12 02:00:52,258 - INFO - Sent audio segment with seq: 11 (last: False)
+2025-08-12 02:00:52,460 - INFO - Sent audio segment with seq: 12 (last: False)
+2025-08-12 02:00:52,663 - INFO - Sent audio segment with seq: 13 (last: True)

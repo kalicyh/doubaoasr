@@ -11,6 +11,12 @@ import subprocess
 from typing import Optional, List, Dict, Any, Tuple, AsyncGenerator
 import threading
 import wx
+import time
+import queue
+import tempfile
+import sounddevice as sd
+import soundfile as sf
+import numpy as np
 
 # 配置日志
 logging.basicConfig(
@@ -517,7 +523,18 @@ class MainFrame(wx.Frame):
         self.btn_start.Enable(bool(APP_KEY and ACCESS_KEY))
         self.txt_output = wx.TextCtrl(panel, style=wx.TE_MULTILINE | wx.TE_READONLY)
 
-        # Layout with horizontal rows for better sizing behavior
+        # Recording controls
+        self.btn_rec = wx.Button(panel, label="开始录音")
+        self.btn_stop = wx.Button(panel, label="停止录音")
+        self.btn_stop.Enable(False)
+        self.lst_records = wx.ListCtrl(panel, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
+        self.lst_records.InsertColumn(0, "文件", width=520)
+        self.lst_records.InsertColumn(1, "时长(s)", width=100)
+        self.btn_play = wx.Button(panel, label="播放选中")
+        self.btn_delete = wx.Button(panel, label="删除选中")
+        self.btn_recognize_sel = wx.Button(panel, label="识别选中")
+
+        # Layout
         sizer = wx.BoxSizer(wx.VERTICAL)
 
         row1 = wx.BoxSizer(wx.HORIZONTAL)
@@ -537,6 +554,17 @@ class MainFrame(wx.Frame):
         sizer.Add(row2, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 12)
         sizer.Add(row3, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 12)
         sizer.Add(self.btn_start, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+
+        rec_row = wx.BoxSizer(wx.HORIZONTAL)
+        rec_row.Add(self.btn_rec, 0, wx.RIGHT, 8)
+        rec_row.Add(self.btn_stop, 0, wx.RIGHT, 8)
+        rec_row.Add(self.btn_play, 0, wx.RIGHT, 8)
+        rec_row.Add(self.btn_delete, 0, wx.RIGHT, 8)
+        rec_row.Add(self.btn_recognize_sel, 0)
+        sizer.Add(rec_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+
+        sizer.Add(wx.StaticText(panel, label="录音列表"), 0, wx.LEFT | wx.RIGHT, 12)
+        sizer.Add(self.lst_records, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 12)
         sizer.Add(wx.StaticText(panel, label="输出"), 0, wx.LEFT | wx.RIGHT, 12)
         sizer.Add(self.txt_output, 1, wx.ALL | wx.EXPAND, 12)
         panel.SetSizer(sizer)
@@ -549,10 +577,19 @@ class MainFrame(wx.Frame):
         # Events
         self.btn_browse.Bind(wx.EVT_BUTTON, self.on_browse)
         self.btn_start.Bind(wx.EVT_BUTTON, self.on_start)
+        self.btn_rec.Bind(wx.EVT_BUTTON, self.on_rec_start)
+        self.btn_stop.Bind(wx.EVT_BUTTON, self.on_rec_stop)
+        self.btn_play.Bind(wx.EVT_BUTTON, self.on_play_selected)
+        self.btn_delete.Bind(wx.EVT_BUTTON, self.on_delete_selected)
+        self.btn_recognize_sel.Bind(wx.EVT_BUTTON, self.on_recognize_selected)
 
         # Key tips
         if not (APP_KEY and ACCESS_KEY):
             self.append_output("未检测到 APP_KEY/ACCESS_KEY，请在项目根目录创建 .env 或设置系统环境变量。")
+
+        # Recorder state
+        self._recorder = Recorder()
+        self._recordings: list[Recording] = []
 
     def append_output(self, text: str):
         self.txt_output.AppendText(text + "\n")
@@ -604,6 +641,130 @@ class MainFrame(wx.Frame):
                     wx.CallAfter(self.append_output, json.dumps(response.to_dict(), ensure_ascii=False))
             except Exception as e:
                 wx.CallAfter(self.append_output, f"ASR 处理失败: {e}")
+
+    # ------- Recording features -------
+    def on_rec_start(self, event):
+        try:
+            self._recorder.start()
+            self.btn_rec.Enable(False)
+            self.btn_stop.Enable(True)
+            self.append_output("开始录音…")
+        except Exception as e:
+            self.append_output(f"无法开始录音: {e}")
+
+    def on_rec_stop(self, event):
+        try:
+            path, duration = self._recorder.stop_and_save()
+            self.btn_rec.Enable(True)
+            self.btn_stop.Enable(False)
+            self.append_output(f"录音已保存: {path} ({duration:.2f}s)")
+            index = self.lst_records.InsertItem(self.lst_records.GetItemCount(), path)
+            self.lst_records.SetItem(index, 1, f"{duration:.2f}")
+            self._recordings.append(Recording(path=path, duration=duration))
+        except Exception as e:
+            self.append_output(f"停止录音失败: {e}")
+
+    def _get_selected_recording(self) -> Optional['Recording']:
+        idx = self.lst_records.GetFirstSelected()
+        if idx == -1:
+            return None
+        return self._recordings[idx]
+
+    def on_play_selected(self, event):
+        rec = self._get_selected_recording()
+        if not rec:
+            wx.MessageBox("请先选择一条录音", "提示", wx.OK | wx.ICON_INFORMATION)
+            return
+        try:
+            data, sr = sf.read(rec.path, dtype='float32')
+            sd.play(data, sr)
+            self.append_output(f"播放: {rec.path}")
+        except Exception as e:
+            self.append_output(f"播放失败: {e}")
+
+    def on_delete_selected(self, event):
+        idx = self.lst_records.GetFirstSelected()
+        if idx == -1:
+            wx.MessageBox("请先选择一条录音", "提示", wx.OK | wx.ICON_INFORMATION)
+            return
+        rec = self._recordings[idx]
+        try:
+            if os.path.exists(rec.path):
+                os.remove(rec.path)
+            self.lst_records.DeleteItem(idx)
+            del self._recordings[idx]
+            self.append_output(f"已删除: {rec.path}")
+        except Exception as e:
+            self.append_output(f"删除失败: {e}")
+
+    def on_recognize_selected(self, event):
+        rec = self._get_selected_recording()
+        if not rec:
+            wx.MessageBox("请先选择一条录音", "提示", wx.OK | wx.ICON_INFORMATION)
+            return
+        # 直接调用已有逻辑
+        self.txt_file.SetValue(rec.path)
+        self.on_start(None)
+
+
+# ------- Recording implementation -------
+class Recording:
+    def __init__(self, path: str, duration: float):
+        self.path = path
+        self.duration = duration
+
+
+class Recorder:
+    def __init__(self, samplerate: int = 16000, channels: int = 1):
+        self.samplerate = samplerate
+        self.channels = channels
+        self._q: queue.Queue = queue.Queue()
+        self._stream: Optional[sd.InputStream] = None
+        self._start_time: Optional[float] = None
+
+    def start(self):
+        if self._stream is not None:
+            raise RuntimeError("录音已在进行中")
+
+        def callback(indata, frames, time_info, status):
+            if status:
+                # 将状态也写入日志
+                logger.warning(f"录音状态: {status}")
+            self._q.put(indata.copy())
+
+        self._q = queue.Queue()
+        self._stream = sd.InputStream(
+            samplerate=self.samplerate,
+            channels=self.channels,
+            dtype='float32',
+            callback=callback,
+        )
+        self._stream.start()
+        self._start_time = time.time()
+
+    def stop_and_save(self) -> Tuple[str, float]:
+        if self._stream is None:
+            raise RuntimeError("没有正在进行的录音")
+
+        self._stream.stop()
+        self._stream.close()
+        self._stream = None
+        duration = time.time() - (self._start_time or time.time())
+        self._start_time = None
+
+        # 将队列中的块拼接并保存为 wav
+        frames = []
+        while not self._q.empty():
+            frames.append(self._q.get())
+        if not frames:
+            raise RuntimeError("无有效录音数据")
+
+        data = np.concatenate(frames, axis=0) if len(frames) > 1 else frames[0]
+        # 保存到临时目录
+        fd, path = tempfile.mkstemp(suffix='.wav', prefix='rec_', text=False)
+        os.close(fd)
+        sf.write(path, data, self.samplerate)
+        return path, max(0.01, duration)
 
 
 def main():
